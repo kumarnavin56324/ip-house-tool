@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>IP House - Media Source Extractor (Fast, Fixed)</title>
+<style>
+:root{
+  --bg:#eef4fa;--card:#f5f9ff;--ink:#0f2233;--muted:#3b566b;--accent:#17364d;--accent-2:#254e6b;--ring:#b7cde0;--ok:#0b915b;--warn:#c77b00;--bad:#b03a2e;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,sans-serif}
+.wrap{max-width:1200px;margin:0 auto;padding:22px}
+header{background:var(--accent);color:#fff;border-radius:10px;padding:18px 22px;margin-bottom:16px;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+header h1{margin:0;font-size:28px;font-weight:800;letter-spacing:.2px}
+.card{background:#f0f6ff;border:1px solid var(--ring);border-radius:10px;padding:14px;box-shadow:0 2px 6px rgba(0,0,0,.04)}
+textarea{width:100%;min-height:120px;border:1px solid var(--ring);border-radius:6px;padding:12px;font:15px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;outline:none;background:#fff}
+textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(23,54,77,.15)}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 2px}
+button{appearance:none;border:0;border-radius:6px;padding:10px 14px;cursor:pointer;background:var(--accent);color:#fff;font-weight:600;letter-spacing:.2px;box-shadow:0 2px 6px rgba(0,0,0,.06)}
+button.secondary{background:#fff;color:var(--accent);border:1px solid var(--ring)}
+button.ghost{background:transparent;color:var(--accent);border:1px dashed var(--ring)}
+button:disabled{opacity:.6;cursor:not-allowed}
+.opts{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:8px 0 2px;color:var(--muted);font-size:14px}
+.opts label{display:flex;gap:8px;align-items:center;user-select:none}
+.table{margin-top:12px;border:1px solid var(--accent);border-radius:6px;overflow:hidden}
+.thead{display:grid;grid-template-columns:1fr 1fr;background:var(--accent);color:#fff;font-weight:700}
+.thead div{padding:10px 12px;border-right:1px solid rgba(255,255,255,.2)}
+.thead div:last-child{border-right:0}
+.tbody{max-height:56vh;overflow:auto;background:#f6fbff}
+.rowitem{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid #d9e6f2}
+.rowitem div{padding:10px 12px;word-break:break-all}
+.status{display:flex;align-items:center;gap:10px;margin-top:8px;color:var(--muted);font-size:14px}
+.bar{height:8px;background:#dfeaf4;border-radius:999px;overflow:hidden;flex:1}
+.bar > b{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2));width:0%}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;font-size:12px;border:1px solid var(--ring);background:#fff}
+.badge.ok{border-color:#bfe6d5;color:var(--ok);background:#e9fbf3}
+.badge.warn{border-color:#ffe2b8;color:var(--warn);background:#fff7e8}
+.badge.bad{border-color:#f1c2bd;color:var(--bad);background:#ffefee}
+footer{margin:18px 0 4px;color:var(--muted);font-size:12px}
+a{color:var(--accent-2);text-decoration:none}
+a:hover{text-decoration:underline}
+@media (max-width:800px){
+  .thead,.rowitem{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>IP House - Media Source Extractor (Fixed)</h1></header>
+  <section class="card">
+    <textarea id="input" placeholder="Enter one or more URLs, one per line..."></textarea>
+    <div class="opts">
+      <label><input type="checkbox" id="tagInfringing" checked /> Append the word <b>infringing</b></label>
+      <label><input type="checkbox" id="followIframes" /> Follow first-level iframes</label>
+      <span class="badge warn">Tip: Disable iframe following for speed.</span>
+    </div>
+    <div class="row">
+      <button id="extractBtn">Extract URLs</button>
+      <button class="ghost" id="clearBtn">Clear</button>
+      <button class="secondary" id="copyBtn">Copy Table</button>
+      <button class="secondary" id="csvBtn">Export CSV</button>
+    </div>
+    <div class="status">
+      <div class="badge" id="counts">0 ready</div>
+      <div class="bar"><b id="bar"></b></div>
+      <div class="badge ok" id="ok">0 ok</div>
+      <div class="badge bad" id="fail">0 failed</div>
+    </div>
+  </section>
+  <section class="table" aria-live="polite">
+    <div class="thead"><div>Infringing URL</div><div>Source URL</div></div>
+    <div class="tbody" id="tbody"></div>
+  </section>
+</div>
+<script>
+const sanitizeUrl = u => u.trim();
+function unique(arr){const s=new Set();return arr.filter(x=>{const k=x.trim();if(!k||s.has(k))return false;s.add(k);return true;});}
+function setProgress(done,total,ok,fail){const pct=total?Math.round((done/total)*100):0;document.getElementById('bar').style.width=pct+'%';document.getElementById('counts').textContent=`${done}/${total} processed`;document.getElementById('ok').textContent=`${ok} ok`;document.getElementById('fail').textContent=`${fail} failed`;}
+async function fetchVia(proxy,url){
+  const endpoint=proxy+encodeURIComponent(url);
+  const res=await fetch(endpoint,{cache:'no-store'});
+  if(!res.ok) throw new Error('Proxy failed');
+  return await res.text();
+}
+async function fetchHtml(url){
+  const proxies=[
+    'https://api.allorigins.win/raw?url=',
+    'https://corsproxy.io/?',
+    'https://thingproxy.freeboard.io/fetch/'
+  ];
+  for(const p of proxies){
+    try{return await fetchVia(p,url);}catch(e){}
+  }
+  throw new Error('All proxies failed');
+}
+const REGEXES=[
+  /https?:\/\/[^"'<>\s]*vkspeed[^"'<>\s]*/gi,
+  /https?:\/\/[^"'<>\s]*dood[^"'<>\s]*/gi,
+  /<iframe[^>]+src=["']([^"']+)["']/gi,
+  /<embed[^>]+src=["']([^"']+)["']/gi,
+  /<video[^>]+src=["']([^"']+)["']/gi,
+  /https?:\/\/[^"'<>\s]+\.m3u8\b/gi,
+  /https?:\/\/[^"'<>\s]+\.mp4\b/gi,
+  /https?:\/\/[^"'<>\s]+\.webm\b/gi,
+  /https?:\/\/[^"'<>\s]+\.avi\b/gi,
+  /https?:\/\/[^"'<>\s]+\.mov\b/gi
+];
+async function extractFromUrl(url,followIframes){
+  const html=await fetchHtml(url);
+  let matches=[];
+  for(const r of REGEXES){let m;while((m=r.exec(html))!==null){matches.push(m[1]||m[0]);}}
+  if(followIframes){
+    for(const ifu of unique(matches.filter(m=>m.startsWith('http')))){
+      try{
+        const ih=await fetchHtml(ifu);
+        for(const r of REGEXES){let m;while((m=r.exec(ih))!==null){matches.push(m[1]||m[0]);}}
+      }catch{}
+    }
+  }
+  return unique(matches);
+}
+
+document.getElementById('extractBtn').addEventListener('click', async () => {
+    const urls = unique(document.getElementById('input').value.split(/\n+/).map(sanitizeUrl));
+    const follow = document.getElementById('followIframes').checked;
+    let ok = 0, fail = 0, done = 0;
+    document.getElementById('tbody').innerHTML = '';
+    setProgress(0, urls.length, 0, 0);
+
+    for (const u of urls) {
+        try {
+            const res = await extractFromUrl(u, follow);
+            if (res.length) {
+                ok++;
+                for (const srcUrl of res) {
+                    const row = document.createElement('div');
+                    row.className = 'rowitem';
+                    row.innerHTML = `<div>${srcUrl}</div><div>${u}</div>`; // Left = infringing, Right = source
+                    document.getElementById('tbody').appendChild(row);
+                }
+            } else {
+                fail++;
+            }
+        } catch (e) {
+            fail++;
+        }
+        done++;
+        setProgress(done, urls.length, ok, fail);
+    }
+});
+document.getElementById('clearBtn'
+).addEventListener('click',()=>{
+  document.getElementById('input').value='';
+  document.getElementById('tbody').innerHTML='';
+  setProgress(0,0,0,0);
+});
+document.getElementById('copyBtn').addEventListener('click',()=>{
+  let rows=[...document.querySelectorAll('.rowitem')].map(r=>[...r.children].map(c=>c.textContent).join('\t')).join('\n');
+  navigator.clipboard.writeText(rows).then(()=>alert('Table copied to clipboard!'));
+});
+document.getElementById('csvBtn').addEventListener('click',()=>{
+  let rows=[["Infringing URL","Source URL"],...document.querySelectorAll('.rowitem')].map(r=>[...r.children].map(c=>'"'+c.textContent.replace(/"/g,'""')+'"').join(','));
+  let csv=rows.join('\n');
+  let blob=new Blob([csv],{type:'text/csv'});
+  let a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='extracted_urls.csv';
+  a.click();
+});
+</script>
+</body>
+</html>
